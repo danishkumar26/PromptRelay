@@ -19,4 +19,8 @@ Initial release candidate for local evaluation.
 - SQLite accounting is intended for a shared local filesystem and does not support distributed deployments.
 - Provider prices and token estimates may differ from billed usage.
 - Live provider, Redis and Compose validation remain environment-dependent.
-- The initial concurrent benchmark does not meet the proposed 50 ms p95 gateway overhead target.
+- The concurrent benchmark does not meet the proposed 50 ms p95 gateway overhead target.
+
+### Performance work
+
+- Token reservations and settlements are coalesced into durable SQLite transactions. Each reservation checks the budget against preceding operations in the transaction.
