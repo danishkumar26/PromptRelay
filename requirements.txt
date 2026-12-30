@@ -3,3 +3,6 @@ uvicorn>=0.30,<1
 httpx>=0.27,<1
 redis>=5,<7
 pytest>=8,<10
+prometheus-client>=0.20,<1
+opentelemetry-sdk>=1.25,<2
+opentelemetry-exporter-otlp-proto-http>=1.25,<2
