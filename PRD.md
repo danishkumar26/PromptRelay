@@ -89,3 +89,7 @@ Roll out to one pilot team, review usage and reliability, then expand in stages.
 - Confirm traffic forecasts, latency objectives and operational ownership.
 
 Cybersecurity work is outside this document’s scope. A qualified security owner should define the security workstream separately before production deployment.
+
+## Implementation progress
+
+The prototype now persists monthly token reservations and usage in SQLite. Monetary budgets, shared request buckets and streaming usage reconciliation remain future work.
