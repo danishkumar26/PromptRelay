@@ -92,4 +92,6 @@ Cybersecurity work is outside this document’s scope. A qualified security owne
 
 ## Implementation progress
 
-The prototype now persists monthly token reservations and usage in SQLite. Monetary budgets, shared request buckets and streaming usage reconciliation remain future work.
+The prototype persists monthly token reservations and usage in SQLite.
+
+Optional monthly USD budgets are now available using configured per-model prices. The prototype reserves estimated costs across possible fallback attempts and supports manual reconciliation. Shared request buckets and automatic streaming reconciliation remain future work.
