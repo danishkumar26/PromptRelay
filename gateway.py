@@ -8,8 +8,9 @@ from pathlib import Path
 
 import httpx
 import redis.asyncio as redis
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
@@ -20,6 +21,7 @@ from stream_usage import StreamUsage
 from batch_ledger import TokenBatcher
 import telemetry
 from version import VERSION
+from console_state import recent
 
 
 class Message(BaseModel):
@@ -127,6 +129,25 @@ async def lifespan(app):
 
 app = FastAPI(title="PromptRelay", version=VERSION, lifespan=lifespan)
 app.add_middleware(telemetry.RequestTelemetry)
+app.mount("/ui", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="console")
+
+
+@app.get("/")
+async def home():
+    from fastapi.responses import RedirectResponse
+    return RedirectResponse("/ui/")
+
+
+@app.get("/console/summary")
+async def console_summary():
+    return {**telemetry.summary(), "activity": recent(), "version": VERSION,
+            "demo": os.getenv("PROMPTRELAY_DEMO_MODE") == "1"}
+
+
+@app.get("/console/routes")
+async def console_routes():
+    return [{"alias": alias, "routes": [{"provider": r["provider"], "model": r["model"]}
+             for r in routes]} for alias, routes in load_routes().items()]
 
 
 @app.get("/health")
@@ -151,7 +172,8 @@ async def metrics():
 
 
 @app.post("/v1/chat/completions")
-async def completion(chat: Chat, x_team: str = Header(default="demo", max_length=100)):
+async def completion(chat: Chat, request: Request, x_team: str = Header(default="demo", max_length=100)):
+    request.state.alias = chat.model
     routes = load_routes().get(chat.model)
     if not routes:
         raise HTTPException(404, "Unknown model alias")
@@ -185,6 +207,8 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
     attempts = []
     try:
         result, actual = await dispatch(chat, routes, attempts)
+        if attempts:
+            request.state.provider = routes[attempts[-1]]["provider"]
     except BaseException:
         await asyncio.shield(token_call("settle", reservation, None))
         if cost_reservation:
