@@ -1,0 +1,150 @@
+"""PromptRelay text chat gateway."""
+import asyncio
+import json
+import os
+import time
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+import httpx
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Message(BaseModel):
+    role: str
+    content: str
+
+
+class Chat(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    model: str
+    messages: list[Message] = Field(min_length=1)
+    max_tokens: int = Field(default=512, ge=1, le=8192)
+    stream: bool = False
+    temperature: float = Field(default=0.7, ge=0, le=2)
+
+
+PROVIDERS = {
+    "openai": ("https://api.openai.com/v1", "OPENAI_API_KEY"),
+    "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
+    "anthropic": ("https://api.anthropic.com/v1", "ANTHROPIC_API_KEY"),
+    "ollama": ("http://localhost:11434/v1", None),
+}
+RETRY = {429, 500, 502, 503, 504}
+_usage_lock = asyncio.Lock()
+_teams = {}
+
+
+async def admit(team, chat):
+    """Single-process request bucket and conservative token allowance."""
+    async with _usage_lock:
+        now = time.monotonic()
+        state = _teams.setdefault(team, {"tokens": 60.0, "last": now, "used": 0})
+        state["tokens"] = min(60.0, state["tokens"] + (now - state["last"]))
+        state["last"] = now
+        if state["tokens"] < 1:
+            raise HTTPException(429, "Request limit reached", headers={"Retry-After": "1"})
+        estimate = sum(len(m.content.encode("utf-8")) for m in chat.messages) + chat.max_tokens
+        if state["used"] + estimate > 100000:
+            raise HTTPException(429, "Process token allowance reached")
+        state["tokens"] -= 1
+        state["used"] += estimate
+
+
+def load_routes():
+    return json.loads(Path(os.getenv("PROMPTRELAY_ROUTES", "routes.json")).read_text())
+
+
+def request_parts(route, chat):
+    provider = route["provider"]
+    base, variable = PROVIDERS[provider]
+    key = os.getenv(variable, "") if variable else ""
+    if variable and not key:
+        raise ValueError(f"{variable} is not set")
+    headers = {}
+    body = chat.model_dump()
+    body["model"] = route["model"]
+    if provider == "anthropic":
+        headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
+        system = [m["content"] for m in body["messages"] if m["role"] == "system"]
+        body["messages"] = [m for m in body["messages"] if m["role"] != "system"]
+        if system:
+            body["system"] = "\n".join(system)
+        return base + "/messages", headers, body
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    return base + "/chat/completions", headers, body
+
+
+def anthropic_result(data, alias):
+    content = "".join(x.get("text", "") for x in data.get("content", []) if x.get("type") == "text")
+    usage = data.get("usage", {})
+    a, b = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+    return {"id": data.get("id"), "object": "chat.completion", "model": alias,
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
+                         "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": a, "completion_tokens": b, "total_tokens": a + b}}
+
+
+@asynccontextmanager
+async def lifespan(app):
+    async with httpx.AsyncClient(timeout=30) as client:
+        app.state.client = client
+        yield
+
+
+app = FastAPI(title="PromptRelay", lifespan=lifespan)
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.post("/v1/chat/completions")
+async def completion(chat: Chat, x_team: str = Header(default="demo", max_length=100)):
+    routes = load_routes().get(chat.model)
+    if not routes:
+        raise HTTPException(404, "Unknown model alias")
+    if any(m.role not in {"system", "user", "assistant"} for m in chat.messages):
+        raise HTTPException(422, "Unsupported message role")
+    if chat.stream and any(r["provider"] == "anthropic" for r in routes):
+        raise HTTPException(422, "Anthropic streaming is not supported in this release")
+    await admit(x_team, chat)
+    client = app.state.client
+    deadline = time.monotonic() + 30
+    for route in routes[:3]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        try:
+            url, headers, body = request_parts(route, chat)
+            req = client.build_request("POST", url, headers=headers, json=body, timeout=remaining)
+            response = await client.send(req, stream=chat.stream)
+        except (httpx.TransportError, ValueError):
+            continue
+        if response.status_code in RETRY:
+            await response.aclose()
+            continue
+        if response.is_error:
+            await response.aclose()
+            raise HTTPException(502, "Provider rejected the request")
+        if chat.stream:
+            async def chunks(upstream=response):
+                try:
+                    async for chunk in upstream.aiter_bytes():
+                        yield chunk
+                finally:
+                    await upstream.aclose()
+            return StreamingResponse(chunks(), media_type="text/event-stream")
+        try:
+            data = response.json()
+        except ValueError:
+            raise HTTPException(502, "Invalid provider response")
+        if route["provider"] == "anthropic":
+            return anthropic_result(data, chat.model)
+        data["model"] = chat.model
+        return data
+    raise HTTPException(503, "No route available")
