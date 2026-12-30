@@ -41,9 +41,21 @@ Run `python ledger.py pending-costs` to list unresolved cost reservations. After
 
 Run `python -m pytest -q` from this directory. Tests use local fixtures and do not require provider credentials.
 
+Optional live tests run when `PROMPTRELAY_TEST_REDIS_URL` or `PROMPTRELAY_TEST_NVIDIA_MODEL` is set. The NVIDIA test also uses `NVIDIA_API_KEY` and makes a billable provider request.
+
+## Operations
+
+The gateway exposes `/health` for process liveness, `/ready` for ledger and configured Redis availability, and `/metrics` for Prometheus. Readiness does not call model providers.
+
+Run `docker compose up --build` for the local gateway, Redis, Prometheus, Grafana and Jaeger stack. Open Grafana at http://localhost:3000, Prometheus at http://localhost:9090 and Jaeger at http://localhost:16686. Send a chat request to generate metrics and traces. The provisioned Grafana dashboard is named PromptRelay Overview.
+
+Set `NVIDIA_API_KEY` in the environment for the demo primary. The Compose example expects Ollama on the host and uses `OLLAMA_BASE_URL` for its endpoint. Jaeger stores traces in memory in this local setup. Stop the stack with `docker compose down`.
+
+Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to an OTLP HTTP traces endpoint to export spans outside Compose. Request spans cover the response lifetime. Provider spans cover dispatch through response headers. Metrics report request outcomes, duration, provider attempts, fallbacks, reported tokens and reconciled estimated cost.
+
 ## Current limitations
 
-The prototype lacks production observability and deployment configuration. Provider calls and Redis integration require live validation in your environment. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
+The Compose stack is intended for local evaluation. Provider calls, Redis integration and the container stack require live validation in your environment. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
 
 NVIDIA endpoint reference: https://docs.api.nvidia.com/nim/reference/llm-apis
 
