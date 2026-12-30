@@ -18,9 +18,13 @@ Edit `routes.json` to define aliases and ordered provider/model pairs. Set `PROM
 
 ## Usage controls
 
-The request bucket is process-local. The optional `X-Team` header selects an accounting bucket and defaults to `demo`. Monthly token reservations and reported usage persist in SQLite at `data/usage.sqlite3`. Set `PROMPTRELAY_LEDGER` to change the path and `PROMPTRELAY_TOKEN_LIMIT` to change the monthly allowance (default 100000).
+The optional `X-Team` header selects an accounting bucket and defaults to `demo`. The request bucket defaults to process-local storage. Set `PROMPTRELAY_REDIS_URL` to share request quotas across gateway processes using Redis. The bucket holds 60 requests and refills at one request per second. Requests receive a service-unavailable response if the shared quota service cannot be reached.
 
-The estimate uses input byte length plus the requested output token limit. Reported usage replaces the estimate when available. Streaming and failed requests retain their reservation pending reconciliation. Actual usage can exceed the estimate.
+Monthly token reservations and reported usage persist in SQLite at `data/usage.sqlite3`. Set `PROMPTRELAY_LEDGER` to change the path and `PROMPTRELAY_TOKEN_LIMIT` to change the monthly allowance (default 100000).
+
+The estimate uses input byte length plus the requested output token limit. Reported usage replaces the estimate when available. Streaming responses reconcile after the stream completes if a usage event and `[DONE]` are received. Interrupted streams, missing usage and failed requests retain their reservation pending reconciliation. Actual usage can exceed the estimate.
+
+OpenAI streaming requests ask for usage by default. For other compatible routes, set `"stream_usage": true` in the route only if the selected provider and model accept the `stream_options` parameter. The gateway forwards stream bytes unchanged.
 
 Run `python ledger.py pending` to list unresolved reservations. After checking provider usage, run `python ledger.py reconcile REQUEST_ID TOKENS` to record the actual count. The SQLite file supports processes sharing a local filesystem. Distributed deployments need a shared accounting service.
 
@@ -30,7 +34,7 @@ The current implementation does not provide production access controls. Run loca
 
 Copy `budgets.example.json` to a local configuration file, replace the illustrative prices with your actual rates, and set `PROMPTRELAY_BUDGETS` to its path. Without this variable, monetary budgeting is disabled. Define a monthly USD limit for each team in `teams` or an optional `default_usd`. Each route needs a matching `provider/model` price entry with input and output prices per million tokens.
 
-The gateway reserves estimated costs for up to three possible attempts. On success it uses reported token counts for the final attempt and retains estimates for earlier attempts. Missing usage, streaming responses and failures leave the reservation pending. Estimates can differ from provider invoices, and actual charges can exceed a reservation.
+The gateway reserves estimated costs for up to three possible attempts. On success it uses reported token counts for the final attempt and retains estimates for earlier attempts. Completed streams with usage events follow the same accounting. Missing usage, interrupted streams and failures leave the reservation pending. Estimates can differ from provider invoices, and actual charges can exceed a reservation.
 
 Run `python ledger.py pending-costs` to list unresolved cost reservations. After checking provider records, use `python ledger.py reconcile-cost REQUEST_ID MICRO_USD` to record the amount. One USD equals 1,000,000 micro-USD. Costs are stored separately from token usage in the same SQLite database.
 ## Tests
@@ -39,7 +43,7 @@ Run `python -m pytest -q` from this directory. Tests use local fixtures and do n
 
 ## Current limitations
 
-The initial slice lacks shared request buckets, automatic streaming reconciliation, production observability and deployment configuration. Provider calls require live validation with your chosen models. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
+The prototype lacks production observability and deployment configuration. Provider calls and Redis integration require live validation in your environment. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
 
 NVIDIA endpoint reference: https://docs.api.nvidia.com/nim/reference/llm-apis
 
