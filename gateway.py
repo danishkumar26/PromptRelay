@@ -10,6 +10,7 @@ import httpx
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from ledger import BudgetExceeded, Ledger
 
 
 class Message(BaseModel):
@@ -35,22 +36,19 @@ PROVIDERS = {
 RETRY = {429, 500, 502, 503, 504}
 _usage_lock = asyncio.Lock()
 _teams = {}
+ledger = Ledger()
 
 
 async def admit(team, chat):
     """Single-process request bucket and conservative token allowance."""
     async with _usage_lock:
         now = time.monotonic()
-        state = _teams.setdefault(team, {"tokens": 60.0, "last": now, "used": 0})
+        state = _teams.setdefault(team, {"tokens": 60.0, "last": now})
         state["tokens"] = min(60.0, state["tokens"] + (now - state["last"]))
         state["last"] = now
         if state["tokens"] < 1:
             raise HTTPException(429, "Request limit reached", headers={"Retry-After": "1"})
-        estimate = sum(len(m.content.encode("utf-8")) for m in chat.messages) + chat.max_tokens
-        if state["used"] + estimate > 100000:
-            raise HTTPException(429, "Process token allowance reached")
         state["tokens"] -= 1
-        state["used"] += estimate
 
 
 def load_routes():
@@ -113,6 +111,22 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
     if chat.stream and any(r["provider"] == "anthropic" for r in routes):
         raise HTTPException(422, "Anthropic streaming is not supported in this release")
     await admit(x_team, chat)
+    estimate = sum(len(m.content.encode("utf-8")) for m in chat.messages) + chat.max_tokens
+    try:
+        reservation = await asyncio.to_thread(ledger.reserve, x_team, estimate,
+                                             int(os.getenv("PROMPTRELAY_TOKEN_LIMIT", "100000")))
+    except BudgetExceeded:
+        raise HTTPException(429, "Monthly token allowance reached")
+    try:
+        result, actual = await dispatch(chat, routes)
+    except BaseException:
+        await asyncio.shield(asyncio.to_thread(ledger.settle, reservation, None))
+        raise
+    await asyncio.to_thread(ledger.settle, reservation, actual)
+    return result
+
+
+async def dispatch(chat, routes):
     client = app.state.client
     deadline = time.monotonic() + 30
     for route in routes[:3]:
@@ -138,13 +152,15 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
                         yield chunk
                 finally:
                     await upstream.aclose()
-            return StreamingResponse(chunks(), media_type="text/event-stream")
+            return StreamingResponse(chunks(), media_type="text/event-stream"), None
         try:
             data = response.json()
         except ValueError:
             raise HTTPException(502, "Invalid provider response")
         if route["provider"] == "anthropic":
-            return anthropic_result(data, chat.model)
+            data = anthropic_result(data, chat.model)
         data["model"] = chat.model
-        return data
+        usage = data.get("usage") or {}
+        actual = usage.get("total_tokens")
+        return data, actual if isinstance(actual, int) and actual >= 0 else None
     raise HTTPException(503, "No route available")
