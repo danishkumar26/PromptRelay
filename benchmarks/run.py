@@ -8,6 +8,7 @@ import statistics
 import sys
 import tempfile
 import time
+from contextlib import closing
 from pathlib import Path
 from uuid import uuid4
 
@@ -69,6 +70,11 @@ async def run(count, concurrency, mode):
             start = time.perf_counter()
             await asyncio.gather(*(request(i) for i in range(count)))
             elapsed = time.perf_counter() - start
+    with closing(gateway.ledger.connect()) as db:
+        rows, tokens, pending = db.execute("""SELECT COUNT(*), COALESCE(SUM(actual), 0),
+            COALESCE(SUM(CASE WHEN state != 'reconciled' THEN 1 ELSE 0 END), 0)
+            FROM usage WHERE team LIKE ?""", (run_id + "-%",)).fetchone()
+    accounting_ok = rows == count and tokens == count * 6 and pending == 0
     return {"version": VERSION, "python": platform.python_version(), "platform": platform.platform(),
             "mode": mode, "requests": count, "concurrency": concurrency,
             "elapsed_seconds": round(elapsed, 3), "requests_per_second": round(count / elapsed, 2),
@@ -76,7 +82,8 @@ async def run(count, concurrency, mode):
                            "p50": round(percentile(latencies, .50), 2),
                            "p95": round(percentile(latencies, .95), 2),
                            "p99": round(percentile(latencies, .99), 2)},
-            "statuses": statuses}
+            "statuses": statuses, "accounting": {"rows": rows, "tokens": tokens,
+                "pending": pending, "ok": accounting_ok}}
 
 
 def main():
@@ -100,11 +107,12 @@ def main():
             result = asyncio.run(run(args.requests, args.concurrency, args.mode))
         finally:
             telemetry.shutdown_tracing()
+            gateway.ledger.close()
     text = json.dumps(result, indent=2)
     print(text)
     if args.output:
         args.output.write_text(text + "\n", encoding="utf-8")
-    return 0 if result["statuses"].get("200", 0) == args.requests else 1
+    return 0 if result["statuses"].get("200", 0) == args.requests and result["accounting"]["ok"] else 1
 
 
 if __name__ == "__main__":
