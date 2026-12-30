@@ -17,6 +17,7 @@ from ledger import BudgetExceeded, Ledger
 from pricing import actual_cost, load_budget
 from quotas import MemoryQuota, RedisQuota
 from stream_usage import StreamUsage
+from batch_ledger import TokenBatcher
 import telemetry
 from version import VERSION
 
@@ -44,6 +45,15 @@ PROVIDERS = {
 RETRY = {429, 500, 502, 503, 504}
 quota = MemoryQuota()
 ledger = Ledger()
+_batcher = None
+
+
+async def token_call(operation, *args):
+    global _batcher
+    loop = asyncio.get_running_loop()
+    if _batcher is None or _batcher.ledger is not ledger or _batcher.loop is not loop:
+        _batcher = TokenBatcher(ledger, loop)
+    return await _batcher.call(operation, *args)
 
 
 async def admit(team, chat):
@@ -111,6 +121,7 @@ async def lifespan(app):
         if redis_client:
             await redis_client.aclose()
         quota = MemoryQuota()
+        await asyncio.to_thread(ledger.close)
         telemetry.shutdown_tracing()
 
 
@@ -156,8 +167,8 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
     except (OSError, ValueError, KeyError, TypeError):
         raise HTTPException(503, "Budget configuration unavailable")
     try:
-        reservation = await asyncio.to_thread(ledger.reserve, x_team, estimate,
-                                             int(os.getenv("PROMPTRELAY_TOKEN_LIMIT", "100000")))
+        reservation = await token_call("reserve", x_team, estimate,
+                                       int(os.getenv("PROMPTRELAY_TOKEN_LIMIT", "100000")))
     except BudgetExceeded:
         raise HTTPException(429, "Monthly token allowance reached")
     cost_reservation = None
@@ -166,16 +177,16 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
             cost_reservation = await asyncio.to_thread(ledger.reserve_cost, x_team,
                                                        sum(pricing[2]), pricing[0])
         except BudgetExceeded:
-            await asyncio.to_thread(ledger.settle, reservation, 0)
+            await token_call("settle", reservation, 0)
             raise HTTPException(429, "Monthly monetary budget reached")
         except Exception:
-            await asyncio.to_thread(ledger.settle, reservation, 0)
+            await token_call("settle", reservation, 0)
             raise
     attempts = []
     try:
         result, actual = await dispatch(chat, routes, attempts)
     except BaseException:
-        await asyncio.shield(asyncio.to_thread(ledger.settle, reservation, None))
+        await asyncio.shield(token_call("settle", reservation, None))
         if cost_reservation:
             await asyncio.shield(asyncio.to_thread(ledger.settle_cost, cost_reservation, None))
         raise
@@ -183,7 +194,7 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
         total = usage.get("total_tokens") if isinstance(usage, dict) else None
         if type(total) is not int or total < 0:
             total = None
-        await asyncio.to_thread(ledger.settle, reservation, total)
+        await token_call("settle", reservation, total)
         if isinstance(usage, dict):
             for kind, field in (("input", "prompt_tokens"), ("output", "completion_tokens")):
                 count = usage.get(field)
