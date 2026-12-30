@@ -1,6 +1,7 @@
 """SQLite token accounting for the local gateway prototype."""
 import os
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,18 +15,28 @@ class BudgetExceeded(Exception):
 class Ledger:
     def __init__(self, path=None):
         self.path = Path(path or os.getenv("PROMPTRELAY_LEDGER", "data/usage.sqlite3"))
+        self._init_lock = threading.Lock()
+        self._initialized = False
 
     def connect(self):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self._initialized:
+            with self._init_lock:
+                if not self._initialized:
+                    self.path.parent.mkdir(parents=True, exist_ok=True)
+                    with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+                        db.execute("PRAGMA journal_mode=WAL")
+                        db.execute("""CREATE TABLE IF NOT EXISTS usage (
+                            id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
+                            reserved INTEGER NOT NULL, actual INTEGER, state TEXT NOT NULL
+                        )""")
+                        db.execute("""CREATE TABLE IF NOT EXISTS costs (
+                            id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
+                            reserved INTEGER NOT NULL, actual INTEGER, state TEXT NOT NULL
+                        )""")
+                        db.execute("CREATE INDEX IF NOT EXISTS usage_team_period ON usage(team, period)")
+                        db.execute("CREATE INDEX IF NOT EXISTS costs_team_period ON costs(team, period)")
+                    self._initialized = True
         db = sqlite3.connect(self.path, timeout=10)
-        db.execute("""CREATE TABLE IF NOT EXISTS usage (
-            id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
-            reserved INTEGER NOT NULL, actual INTEGER, state TEXT NOT NULL
-        )""")
-        db.execute("""CREATE TABLE IF NOT EXISTS costs (
-            id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
-            reserved INTEGER NOT NULL, actual INTEGER, state TEXT NOT NULL
-        )""")
         return db
 
     def check(self):
