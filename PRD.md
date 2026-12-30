@@ -101,3 +101,5 @@ Redis-backed request quotas are available as an optional shared mode. Completed 
 The gateway now exposes readiness and Prometheus metrics, with optional OpenTelemetry trace export. A local Compose stack includes Prometheus, Grafana and Jaeger. Live stack validation remains outstanding.
 
 The release candidate includes a simulated-provider benchmark and local performance results. The initial concurrent run remains above the proposed p95 overhead target. Live integration and deployment validation remain outstanding.
+
+Token accounting writes are now batched into SQLite transactions. Local simulated benchmarks showed lower tail latency, with the 50 ms target still open. A hosted validation workflow covers Redis and Compose smoke tests.
