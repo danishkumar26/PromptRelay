@@ -8,6 +8,7 @@ from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import BatchSpanProcessor
 from opentelemetry.sdk.resources import Resource
 from prometheus_client import Counter, Histogram
+from console_state import record
 
 REQUESTS = Counter("promptrelay_requests", "Completed gateway requests", ["status"])
 LATENCY = Histogram("promptrelay_request_seconds", "Gateway request duration",
@@ -16,6 +17,16 @@ ATTEMPTS = Counter("promptrelay_provider_attempts", "Provider dispatch attempts"
 FALLBACKS = Counter("promptrelay_fallbacks", "Fallback dispatch attempts")
 TOKENS = Counter("promptrelay_tokens", "Reported tokens", ["kind"])
 COST = Counter("promptrelay_cost_micro_usd", "Reconciled estimated cost in micro USD")
+
+
+def counter_total(counter):
+    return sum(sample.value for metric in counter.collect() for sample in metric.samples
+               if sample.name.endswith("_total"))
+
+
+def summary():
+    return {"requests": int(counter_total(REQUESTS)), "fallbacks": int(counter_total(FALLBACKS)),
+            "tokens": int(counter_total(TOKENS)), "cost_usd": counter_total(COST) / 1_000_000}
 tracer = trace.get_tracer("promptrelay")
 provider = None
 
@@ -58,5 +69,8 @@ class RequestTelemetry:
             try:
                 await self.app(scope, receive, observed_send)
             finally:
+                duration = time.monotonic() - start
                 REQUESTS.labels(str(status)).inc()
-                LATENCY.observe(time.monotonic() - start)
+                LATENCY.observe(duration)
+                state = scope.get("state", {})
+                record(state.get("alias"), state.get("provider"), status, duration)
