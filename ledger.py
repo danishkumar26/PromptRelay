@@ -28,6 +28,10 @@ class Ledger:
         )""")
         return db
 
+    def check(self):
+        with closing(self.connect()) as db:
+            db.execute("SELECT 1 FROM usage LIMIT 1").fetchone()
+
     def reserve_cost(self, team, micros, limit):
         if micros < 0 or limit < 0:
             raise ValueError("Cost values must be nonnegative")
