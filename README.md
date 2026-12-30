@@ -2,6 +2,8 @@
 
 An early FastAPI gateway for text chat across OpenAI, Anthropic, NVIDIA and Ollama. The included demo route tries NVIDIA first and Ollama second.
 
+Current candidate version is `0.1.0rc1`. See `RELEASE.md` for release status and `benchmarks/README.md` for local performance measurements.
+
 ## Run locally
 
 Use Python 3.11 or newer. Create a virtual environment and install `requirements.txt`. Set `NVIDIA_API_KEY` in the environment to use the demo primary. Start Ollama with the configured model if you want to exercise fallback. Other providers use `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
