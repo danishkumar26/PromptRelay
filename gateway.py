@@ -18,6 +18,7 @@ from pricing import actual_cost, load_budget
 from quotas import MemoryQuota, RedisQuota
 from stream_usage import StreamUsage
 import telemetry
+from version import VERSION
 
 
 class Message(BaseModel):
@@ -113,7 +114,7 @@ async def lifespan(app):
         telemetry.shutdown_tracing()
 
 
-app = FastAPI(title="PromptRelay", lifespan=lifespan)
+app = FastAPI(title="PromptRelay", version=VERSION, lifespan=lifespan)
 app.add_middleware(telemetry.RequestTelemetry)
 
 
