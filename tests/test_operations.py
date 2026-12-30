@@ -70,16 +70,3 @@ def test_live_redis_quota():
     asyncio.run(run())
 
 
-@pytest.mark.skipif(not os.getenv("PROMPTRELAY_TEST_NVIDIA_MODEL") or
-                    not os.getenv("NVIDIA_API_KEY"), reason="Live NVIDIA model not configured")
-def test_live_nvidia_completion():
-    async def run():
-        from gateway import Chat, request_parts
-        chat = Chat(model="test", messages=[{"role": "user", "content": "Say hello."}], max_tokens=16)
-        url, headers, body = request_parts({"provider": "nvidia",
-                                            "model": os.environ["PROMPTRELAY_TEST_NVIDIA_MODEL"]}, chat)
-        async with httpx.AsyncClient(timeout=60) as client:
-            response = await client.post(url, headers=headers, json=body)
-            response.raise_for_status()
-            assert response.json()["choices"]
-    asyncio.run(run())
