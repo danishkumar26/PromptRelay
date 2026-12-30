@@ -23,3 +23,9 @@ One run on Windows 11 with Python 3.12.16 used 500 requests per mode at concurre
 These results use batched token accounting writes. An earlier run without batching measured p95 latencies of 357.17, 335.70 and 329.81 ms respectively. Separate primary runs at concurrency 1 and 4 measured p95 of 93.30 and 90.06 ms. These are single-run observations. Repeat on the intended deployment hardware before setting capacity limits.
 
 The proposed 50 ms p95 overhead target remains unmet at this concurrency. Investigate accounting contention and measure lower concurrency and alternative storage before a production release.
+
+## Local HTTP validation
+
+Run `python benchmarks/http_local.py --requests 1000 --concurrency 16 --mode fallback` to start separate local gateway and mock provider processes. Choose `primary`, `fallback` or `stream`. The harness verifies response counts and reconciled token totals, then stops both processes.
+
+The in-process benchmark also checks accounting totals. See `RELEASE.md` for the latest sustained and HTTP results. Neither benchmark measures real model latency.
