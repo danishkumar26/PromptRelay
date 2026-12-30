@@ -18,14 +18,20 @@ Edit `routes.json` to define aliases and ordered provider/model pairs. Set `PROM
 
 ## Usage controls
 
-The prototype tracks a per-team request bucket and a conservative token allowance in memory. The optional `X-Team` header selects an accounting bucket and defaults to `demo`. Allowances reset on process restart and are not shared across workers. The allowance is an estimate and is not a monetary budget. The current implementation does not provide production access controls or durable accounting. Run locally for evaluation.
+The request bucket is process-local. The optional `X-Team` header selects an accounting bucket and defaults to `demo`. Monthly token reservations and reported usage persist in SQLite at `data/usage.sqlite3`. Set `PROMPTRELAY_LEDGER` to change the path and `PROMPTRELAY_TOKEN_LIMIT` to change the monthly allowance (default 100000).
 
+The estimate uses input byte length plus the requested output token limit. Reported usage replaces the estimate when available. Streaming and failed requests retain their reservation pending reconciliation. Actual usage can exceed the estimate.
+
+Run `python ledger.py pending` to list unresolved reservations. After checking provider usage, run `python ledger.py reconcile REQUEST_ID TOKENS` to record the actual count. The SQLite file supports processes sharing a local filesystem. Distributed deployments need a shared accounting service.
+
+The current implementation does not provide production access controls. Run locally for evaluation.
 ## Tests
 
 Run `python -m pytest -q` from this directory. Tests use local fixtures and do not require provider credentials.
 
 ## Current limitations
 
-The initial slice lacks Redis-backed shared limits, durable cost reconciliation, full streaming normalization, production observability and deployment configuration. Provider calls require live validation with your chosen models. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
+The initial slice lacks shared request buckets, monetary cost accounting, full streaming normalization, production observability and deployment configuration. Provider calls require live validation with your chosen models. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
 
 NVIDIA endpoint reference: https://docs.api.nvidia.com/nim/reference/llm-apis
+
