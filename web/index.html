@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>PromptRelay Console</title>
+  <link rel="icon" href="/ui/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/ui/style.css">
+  <script src="/ui/app.js" defer></script>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M20 11.5a8 8 0 0 1-8 8H6l-3 2v-10a8 8 0 1 1 17 0Z"/><path d="M8 11h8M8 15h5"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="19" cy="18" r="2.5"/><path d="M7.5 6h9M7.5 7c5 0 4 11 9 11"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="m13 2-9 12h7l-1 8 10-13h-7l1-7Z"/></symbol>
+  <symbol id="i-stack" viewBox="0 0 24 24"><path d="m12 3 9 5-9 5-9-5 9-5ZM3 12l9 5 9-5M3 16l9 5 9-5"/></symbol>
+  <symbol id="i-coin" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M15 8h-4a2 2 0 0 0 0 4h2a2 2 0 0 1 0 4H9m3-10v12"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h15l-4-4m5 12H5l4 4M19 8l-4 4M5 16l4-4"/></symbol>
+</svg>
+<aside class="sidebar">
+  <a class="brand" href="#overview"><img src="/ui/logo.svg" alt=""><span>PromptRelay<small>GATEWAY CONSOLE</small></span></a>
+  <div class="nav-label">WORKSPACE</div>
+  <nav>
+    <a class="nav-item active" href="#overview"><svg><use href="#i-grid"/></svg>Overview</a>
+    <a class="nav-item" href="#playground"><svg><use href="#i-chat"/></svg>Playground</a>
+    <a class="nav-item" href="#routes"><svg><use href="#i-route"/></svg>Routes</a>
+    <a class="nav-item" href="#activity"><svg><use href="#i-pulse"/></svg>Activity</a>
+  </nav>
+  <div class="sidebar-bottom"><div class="runtime-icon"><svg><use href="#i-bolt"/></svg></div><div>Gateway runtime<small id="runtime-version">Connecting…</small></div></div>
+</aside>
+<main>
+  <header class="topbar"><div class="breadcrumb">Workspace <span>/</span> <strong>Overview</strong></div><div class="top-status"><span id="demo-label" class="demo-label" hidden>Simulated demo</span><div id="health" class="health"><i></i><span>Checking</span></div></div></header>
+  <div class="content">
+    <section id="overview" class="hero">
+      <div class="hero-copy"><div class="eyebrow"><span></span> PROMPTRELAY WORKSPACE</div>
+        <h1>Model gateway</h1><p>One gateway for model routing, usage and fallback.</p>
+      </div>
+      <svg class="hero-art" viewBox="0 0 360 180" aria-hidden="true">
+        <defs><linearGradient id="line" x1="0" x2="1"><stop stop-color="#7662ff" stop-opacity=".2"/><stop offset="1" stop-color="#bcaaff"/></linearGradient></defs>
+        <g fill="none" stroke="url(#line)" stroke-width="2.5">
+          <path d="M0 52h85q20 0 32 22l12 20q10 17 32 17h71q18 0 30-20l20-35q12-20 34-20h42"/>
+          <path d="M0 88h83q20 0 33 19l14 20q11 16 32 16h69q20 0 34-21l19-29q12-19 32-19h44"/>
+          <path d="M0 124h74q22 0 35 18l12 16q13 18 37 18h79q18 0 32-20l18-26q11-17 32-17h41"/>
+        </g>
+        <g fill="#bbaaff" stroke="#745cff" stroke-width="4"><circle cx="161" cy="111" r="6"/><circle cx="231" cy="143" r="6"/><circle cx="316" cy="36" r="6"/><circle cx="316" cy="74" r="6"/><circle cx="319" cy="113" r="6"/></g>
+      </svg>
+    </section>
+    <section class="stats" aria-label="Gateway metrics">
+      <article class="stat"><div class="stat-icon violet"><svg><use href="#i-bolt"/></svg></div><div class="stat-label">Requests</div><strong id="requests">—</strong><small>Completed requests</small></article>
+      <article class="stat"><div class="stat-icon blue"><svg><use href="#i-stack"/></svg></div><div class="stat-label">Tokens</div><strong id="tokens">—</strong><small>Reported usage</small></article>
+      <article class="stat"><div class="stat-icon amber"><svg><use href="#i-swap"/></svg></div><div class="stat-label">Fallbacks</div><strong id="fallbacks">—</strong><small>Fallback attempts</small></article>
+      <article class="stat"><div class="stat-icon mint"><svg><use href="#i-coin"/></svg></div><div class="stat-label">Est. cost</div><strong id="cost">—</strong><small>Reconciled USD</small></article>
+    </section>
+    <section id="routes" class="panel">
+      <div class="panel-head"><div><div class="section-tag">ROUTING</div><h2>Route configuration</h2><p>Provider order for each model alias.</p></div><select id="alias-select" aria-label="Model alias"></select></div>
+      <div id="route-flow" class="route-flow"></div>
+    </section>
+    <section id="activity" class="panel activity-panel">
+      <div class="panel-head"><div><div class="section-tag">REQUEST LOG</div><h2>Recent activity</h2><p>Latest requests on this gateway process.</p></div><span class="live-pill"><i></i> Live</span></div>
+      <div class="table-wrap"><table><thead><tr><th>Model alias</th><th>Provider</th><th>Status</th><th>Latency</th><th>Time</th></tr></thead><tbody id="activity-rows"></tbody></table></div>
+    </section>
+    <section id="playground" class="panel">
+      <div class="panel-head"><div><div class="section-tag">INTERACTIVE</div><h2>Chat playground</h2><p>Send a request through a configured model alias.</p></div></div>
+      <form id="chat-form"><label>Model alias <select id="chat-alias" required></select></label><label>Message <textarea id="message" rows="3" placeholder="Enter a message…" required></textarea></label><button type="submit">Send request</button></form>
+      <pre id="chat-result" hidden></pre>
+    </section>
+    <footer>PromptRelay Console <span>·</span> Metrics since process start</footer>
+  </div>
+</main>
+</body>
+</html>
