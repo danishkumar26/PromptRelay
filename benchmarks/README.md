@@ -16,10 +16,10 @@ One run on Windows 11 with Python 3.12.16 used 500 requests per mode at concurre
 
 | Mode | Requests per second | p95 latency | p99 latency |
 | --- | ---: | ---: | ---: |
-| Primary | 96.66 | 357.17 ms | 685.10 ms |
-| Fallback | 93.56 | 335.70 ms | 726.11 ms |
-| Stream | 94.35 | 329.81 ms | 756.21 ms |
+| Primary | 112.02 | 142.75 ms | 157.91 ms |
+| Fallback | 102.77 | 153.09 ms | 176.26 ms |
+| Stream | 101.36 | 178.63 ms | 238.80 ms |
 
-Before one-time SQLite initialization and indexing, the same run measured 36.67, 35.83 and 33.83 requests per second respectively. These are single-run observations. Repeat on the intended deployment hardware before setting capacity limits.
+These results use batched token accounting writes. An earlier run without batching measured p95 latencies of 357.17, 335.70 and 329.81 ms respectively. Separate primary runs at concurrency 1 and 4 measured p95 of 93.30 and 90.06 ms. These are single-run observations. Repeat on the intended deployment hardware before setting capacity limits.
 
 The proposed 50 ms p95 overhead target remains unmet at this concurrency. Investigate accounting contention and measure lower concurrency and alternative storage before a production release.
