@@ -13,3 +13,5 @@ The current candidate is `0.1.0rc1`. It is intended for local evaluation.
 ## Release status
 
 Local automated tests and simulated-provider benchmarks have been run. Live integration and Compose validation are outstanding. The concurrent latency target remains open. Create a release tag after the release owner accepts these results.
+
+The GitHub Actions validation workflow runs the Redis integration test and Compose smoke checks. The NVIDIA test remains opt-in and incurs provider usage.
