@@ -1,65 +1,120 @@
-# PromptRelay
+<div align="center">
+  <img src="web/logo.svg" width="72" height="72" alt="PromptRelay logo">
+  <h1>PromptRelay</h1>
+  <p><strong>One gateway for model routing, fallback and usage accounting.</strong></p>
+  <p>
+    <img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
+    <img src="https://img.shields.io/badge/FastAPI-Gateway-009688?logo=fastapi&logoColor=white" alt="FastAPI">
+    <img src="https://img.shields.io/badge/Release-0.1.0rc1-7255e8" alt="Release candidate 0.1.0rc1">
+  </p>
+  <p><a href="#console">Console</a> · <a href="#quick-start">Quick start</a> · <a href="#architecture">Architecture</a> · <a href="#operations">Operations</a> · <a href="#development">Development</a></p>
+</div>
 
-An early FastAPI gateway for text chat across OpenAI, Anthropic, NVIDIA and Ollama. The included demo route tries NVIDIA first and Ollama second.
+## Console
 
-Current candidate version is `0.1.0rc1`. See `RELEASE.md` for release status and `benchmarks/README.md` for local performance measurements.
+![PromptRelay console showing gateway metrics, configured provider routes and recent activity](docs/console.png)
 
-## Run locally
+The console shows process-level request, token, fallback and estimated-cost metrics. Explore configured routes, inspect recent request metadata and send a chat request from the playground. The screenshot uses simulated provider traffic.
 
-Use Python 3.11 or newer. Create a virtual environment and install `requirements.txt`. Set `NVIDIA_API_KEY` in the environment to use the demo primary. Start Ollama with the configured model if you want to exercise fallback. Other providers use `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
+## What it does
 
-From this directory run `python -m uvicorn gateway:app --reload`.
+| Capability | Current support |
+| --- | --- |
+| Providers | NVIDIA, OpenAI, Anthropic and Ollama |
+| Routing | Ordered fallback on transient failures |
+| Usage | Monthly token allowances and optional USD budgets |
+| Quotas | Local request buckets or shared Redis buckets |
+| Streaming | OpenAI-compatible streams with usage reconciliation when reported |
+| Operations | Prometheus metrics, OpenTelemetry traces, Grafana and Jaeger |
 
-Send a POST to `/v1/chat/completions` with this JSON
+## Quick start
 
-```json
-{"model":"demo","messages":[{"role":"user","content":"Hello"}]}
+Use Python 3.11 or newer from the project directory.
+
+```sh
+python -m venv .venv
+# Activate the virtual environment for your shell
+python -m pip install -r requirements.txt
+python -m uvicorn gateway:app --reload
 ```
 
-Edit `routes.json` to define aliases and ordered provider/model pairs. Set `PROMPTRELAY_ROUTES` to use a different file. The gateway tries at most three routes on transient errors. Streaming is available for OpenAI-compatible routes. Anthropic streaming is not implemented.
+Open **http://localhost:8000/ui/** for the console or **http://localhost:8000/docs** for the API reference.
 
-## Usage controls
+The included `demo` alias tries NVIDIA first and Ollama second. Set `NVIDIA_API_KEY` for the hosted primary and run the configured Ollama model for fallback. Other hosted adapters read `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` from the environment. Edit `routes.json` to change aliases and provider order.
 
-The optional `X-Team` header selects an accounting bucket and defaults to `demo`. The request bucket defaults to process-local storage. Set `PROMPTRELAY_REDIS_URL` to share request quotas across gateway processes using Redis. The bucket holds 60 requests and refills at one request per second. Requests receive a service-unavailable response if the shared quota service cannot be reached.
+Example request body for `POST /v1/chat/completions`
 
-Monthly token reservations and reported usage persist in SQLite at `data/usage.sqlite3`. Set `PROMPTRELAY_LEDGER` to change the path and `PROMPTRELAY_TOKEN_LIMIT` to change the monthly allowance (default 100000).
+```json
+{
+  "model": "demo",
+  "messages": [{"role": "user", "content": "Hello"}],
+  "max_tokens": 128
+}
+```
 
-The estimate uses input byte length plus the requested output token limit. Reported usage replaces the estimate when available. Streaming responses reconcile after the stream completes if a usage event and `[DONE]` are received. Interrupted streams, missing usage and failed requests retain their reservation pending reconciliation. Actual usage can exceed the estimate.
+To explore the console without provider credentials, run `python tools/demo_console.py` and open **http://127.0.0.1:8765/ui/**. This mode uses isolated, simulated requests and a temporary ledger.
 
-OpenAI streaming requests ask for usage by default. For other compatible routes, set `"stream_usage": true` in the route only if the selected provider and model accept the `stream_options` parameter. The gateway forwards stream bytes unchanged.
+## Architecture
 
-Run `python ledger.py pending` to list unresolved reservations. After checking provider usage, run `python ledger.py reconcile REQUEST_ID TOKENS` to record the actual count. The SQLite file supports processes sharing a local filesystem. Distributed deployments need a shared accounting service.
+```mermaid
+flowchart LR
+    A[Application or console] --> G[PromptRelay gateway]
+    G --> Q[Request quotas]
+    G --> L[Usage ledger]
+    G --> R[Ordered routes]
+    R --> N[NVIDIA]
+    R --> O[OpenAI]
+    R --> C[Anthropic]
+    R --> M[Ollama]
+    P[Prometheus] -->|scrapes| G
+    P --> V[Grafana]
+    G --> J[Jaeger via OTLP]
+```
 
-The current implementation does not provide production access controls. Run locally for evaluation.
+The gateway reserves usage before dispatch. Reported usage reconciles reservations after completion. Missing usage and interrupted streams remain pending for review.
 
-## Optional monetary budgets
+## Usage and configuration
 
-Copy `budgets.example.json` to a local configuration file, replace the illustrative prices with your actual rates, and set `PROMPTRELAY_BUDGETS` to its path. Without this variable, monetary budgeting is disabled. Define a monthly USD limit for each team in `teams` or an optional `default_usd`. Each route needs a matching `provider/model` price entry with input and output prices per million tokens.
+- `PROMPTRELAY_ROUTES` selects a route configuration file.
+- `PROMPTRELAY_REDIS_URL` enables shared request quotas.
+- `PROMPTRELAY_LEDGER` selects the SQLite ledger path.
+- `PROMPTRELAY_TOKEN_LIMIT` sets the monthly token allowance.
+- `PROMPTRELAY_BUDGETS` enables monthly USD budgets using a configuration based on `budgets.example.json`. Replace its illustrative prices with your actual rates.
+- `X-Team` selects the accounting bucket and defaults to `demo`.
 
-The gateway reserves estimated costs for up to three possible attempts. On success it uses reported token counts for the final attempt and retains estimates for earlier attempts. Completed streams with usage events follow the same accounting. Missing usage, interrupted streams and failures leave the reservation pending. Estimates can differ from provider invoices, and actual charges can exceed a reservation.
-
-Run `python ledger.py pending-costs` to list unresolved cost reservations. After checking provider records, use `python ledger.py reconcile-cost REQUEST_ID MICRO_USD` to record the amount. One USD equals 1,000,000 micro-USD. Costs are stored separately from token usage in the same SQLite database.
-## Tests
-
-Run `python -m pytest -q` from this directory. Tests use local fixtures and do not require provider credentials.
-
-GitHub Actions runs the test suite with Redis and checks the Compose stack on pushes and pull requests.
-
-Optional live tests use `PROMPTRELAY_TEST_REDIS_URL` for Redis. Provider tests use `PROMPTRELAY_TEST_NVIDIA_MODEL`, `PROMPTRELAY_TEST_OPENAI_MODEL`, `PROMPTRELAY_TEST_ANTHROPIC_MODEL` or `PROMPTRELAY_TEST_OLLAMA_MODEL`. Hosted providers also require their corresponding API key environment variable. Configured provider tests make real, potentially billable requests.
+Use `python ledger.py pending` and `python ledger.py pending-costs` to inspect unresolved reservations. The README examples and model prices are for local evaluation. See `RELEASE.md` for current validation results and limitations.
 
 ## Operations
 
-The gateway exposes `/health` for process liveness, `/ready` for ledger and configured Redis availability, and `/metrics` for Prometheus. Readiness does not call model providers.
+Start the local stack with
 
-Run `docker compose up --build` for the local gateway, Redis, Prometheus, Grafana and Jaeger stack. Open Grafana at http://localhost:3000, Prometheus at http://localhost:9090 and Jaeger at http://localhost:16686. Send a chat request to generate metrics and traces. The provisioned Grafana dashboard is named PromptRelay Overview.
+```sh
+docker compose up --build
+```
 
-Set `NVIDIA_API_KEY` in the environment for the demo primary. The Compose example expects Ollama on the host and uses `OLLAMA_BASE_URL` for its endpoint. Jaeger stores traces in memory in this local setup. Stop the stack with `docker compose down`.
+| Service | Local address |
+| --- | --- |
+| Console | http://localhost:8000/ui/ |
+| Readiness | http://localhost:8000/ready |
+| Metrics | http://localhost:8000/metrics |
+| Grafana | http://localhost:3000 |
+| Prometheus | http://localhost:9090 |
+| Jaeger | http://localhost:16686 |
 
-Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to an OTLP HTTP traces endpoint to export spans outside Compose. Request spans cover the response lifetime. Provider spans cover dispatch through response headers. Metrics report request outcomes, duration, provider attempts, fallbacks, reported tokens and reconciled estimated cost.
+The Compose example expects Ollama on the host. Set `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` to export traces outside the local stack. Grafana provisions the PromptRelay Overview dashboard.
 
-## Current limitations
+## Development
 
-The Compose stack is intended for local evaluation. Provider calls, Redis integration and the container stack require live validation in your environment. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
+```sh
+python -m pytest -q
+python benchmarks/run.py --requests 500 --concurrency 16 --mode fallback
+python benchmarks/http_local.py --requests 1000 --concurrency 16 --mode stream
+```
 
-NVIDIA endpoint reference: https://docs.api.nvidia.com/nim/reference/llm-apis
+Live integration tests are opt-in and may incur provider charges. See the test configuration in `tests/test_live_providers.py` and `tests/test_operations.py`. The GitHub Actions validation workflow includes Redis and Compose checks.
 
+## Project status
+
+PromptRelay is at **0.1.0rc1** for local evaluation. Live deployment validation and the proposed 50 ms p95 target remain open. Anthropic streaming and distributed ledger storage are future work.
+
+See [PRD.md](PRD.md), [RELEASE.md](RELEASE.md) and [CHANGELOG.md](CHANGELOG.md) for scope and progress.
