@@ -94,4 +94,6 @@ Cybersecurity work is outside this document’s scope. A qualified security owne
 
 The prototype persists monthly token reservations and usage in SQLite.
 
-Optional monthly USD budgets are now available using configured per-model prices. The prototype reserves estimated costs across possible fallback attempts and supports manual reconciliation. Shared request buckets and automatic streaming reconciliation remain future work.
+Optional monthly USD budgets are now available using configured per-model prices. The prototype reserves estimated costs across possible fallback attempts and supports manual reconciliation.
+
+Redis-backed request quotas are available as an optional shared mode. Completed OpenAI-style streams reconcile token and cost usage when the provider supplies a usage event and completion marker. Live provider and Redis validation remain outstanding.
