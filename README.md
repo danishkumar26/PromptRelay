@@ -25,13 +25,21 @@ The estimate uses input byte length plus the requested output token limit. Repor
 Run `python ledger.py pending` to list unresolved reservations. After checking provider usage, run `python ledger.py reconcile REQUEST_ID TOKENS` to record the actual count. The SQLite file supports processes sharing a local filesystem. Distributed deployments need a shared accounting service.
 
 The current implementation does not provide production access controls. Run locally for evaluation.
+
+## Optional monetary budgets
+
+Copy `budgets.example.json` to a local configuration file, replace the illustrative prices with your actual rates, and set `PROMPTRELAY_BUDGETS` to its path. Without this variable, monetary budgeting is disabled. Define a monthly USD limit for each team in `teams` or an optional `default_usd`. Each route needs a matching `provider/model` price entry with input and output prices per million tokens.
+
+The gateway reserves estimated costs for up to three possible attempts. On success it uses reported token counts for the final attempt and retains estimates for earlier attempts. Missing usage, streaming responses and failures leave the reservation pending. Estimates can differ from provider invoices, and actual charges can exceed a reservation.
+
+Run `python ledger.py pending-costs` to list unresolved cost reservations. After checking provider records, use `python ledger.py reconcile-cost REQUEST_ID MICRO_USD` to record the amount. One USD equals 1,000,000 micro-USD. Costs are stored separately from token usage in the same SQLite database.
 ## Tests
 
 Run `python -m pytest -q` from this directory. Tests use local fixtures and do not require provider credentials.
 
 ## Current limitations
 
-The initial slice lacks shared request buckets, monetary cost accounting, full streaming normalization, production observability and deployment configuration. Provider calls require live validation with your chosen models. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
+The initial slice lacks shared request buckets, automatic streaming reconciliation, production observability and deployment configuration. Provider calls require live validation with your chosen models. The total request deadline is approximate because HTTP client timeouts apply per I/O operation.
 
 NVIDIA endpoint reference: https://docs.api.nvidia.com/nim/reference/llm-apis
 
