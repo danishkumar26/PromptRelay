@@ -9,13 +9,15 @@ from pathlib import Path
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Header, HTTPException
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
+from prometheus_client import CONTENT_TYPE_LATEST, generate_latest
 from pydantic import BaseModel, ConfigDict, Field
 from redis.exceptions import RedisError
 from ledger import BudgetExceeded, Ledger
 from pricing import actual_cost, load_budget
 from quotas import MemoryQuota, RedisQuota
 from stream_usage import StreamUsage
+import telemetry
 
 
 class Message(BaseModel):
@@ -59,6 +61,8 @@ def load_routes():
 def request_parts(route, chat):
     provider = route["provider"]
     base, variable = PROVIDERS[provider]
+    if provider == "ollama":
+        base = os.getenv("OLLAMA_BASE_URL", base).rstrip("/")
     key = os.getenv(variable, "") if variable else ""
     if variable and not key:
         raise ValueError(f"{variable} is not set")
@@ -94,6 +98,7 @@ def anthropic_result(data, alias):
 @asynccontextmanager
 async def lifespan(app):
     global quota
+    telemetry.configure_tracing()
     url = os.getenv("PROMPTRELAY_REDIS_URL")
     redis_client = redis.from_url(url) if url else None
     quota = RedisQuota(redis_client) if redis_client else MemoryQuota()
@@ -105,14 +110,32 @@ async def lifespan(app):
         if redis_client:
             await redis_client.aclose()
         quota = MemoryQuota()
+        telemetry.shutdown_tracing()
 
 
 app = FastAPI(title="PromptRelay", lifespan=lifespan)
+app.add_middleware(telemetry.RequestTelemetry)
 
 
 @app.get("/health")
 async def health():
     return {"status": "ok"}
+
+
+@app.get("/ready")
+async def ready():
+    try:
+        await asyncio.to_thread(ledger.check)
+        if isinstance(quota, RedisQuota):
+            await quota.client.ping()
+    except Exception:
+        raise HTTPException(503, "Accounting dependencies unavailable")
+    return {"status": "ready"}
+
+
+@app.get("/metrics")
+async def metrics():
+    return Response(generate_latest(), headers={"Content-Type": CONTENT_TYPE_LATEST})
 
 
 @app.post("/v1/chat/completions")
@@ -160,9 +183,16 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
         if type(total) is not int or total < 0:
             total = None
         await asyncio.to_thread(ledger.settle, reservation, total)
+        if isinstance(usage, dict):
+            for kind, field in (("input", "prompt_tokens"), ("output", "completion_tokens")):
+                count = usage.get(field)
+                if type(count) is int and count >= 0:
+                    telemetry.TOKENS.labels(kind).inc(count)
         if cost_reservation:
             amount = actual_cost(pricing, attempts, usage)
             await asyncio.to_thread(ledger.settle_cost, cost_reservation, amount)
+            if amount is not None:
+                telemetry.COST.inc(amount)
 
     if isinstance(result, StreamingResponse):
         upstream = result.body_iterator
@@ -194,7 +224,14 @@ async def dispatch(chat, routes, attempts=None):
             req = client.build_request("POST", url, headers=headers, json=body, timeout=remaining)
             if attempts is not None:
                 attempts.append(index)
-            response = await client.send(req, stream=chat.stream)
+            telemetry.ATTEMPTS.labels(route["provider"]).inc()
+            if index:
+                telemetry.FALLBACKS.inc()
+            with telemetry.tracer.start_as_current_span("provider.dispatch") as span:
+                span.set_attribute("promptrelay.provider", route["provider"])
+                span.set_attribute("promptrelay.route_index", index)
+                response = await client.send(req, stream=chat.stream)
+                span.set_attribute("http.response.status_code", response.status_code)
         except (httpx.TransportError, ValueError):
             continue
         if response.status_code in RETRY:
