@@ -1,0 +1,6 @@
+{
+  "demo": [
+    {"provider": "nvidia", "model": "nvidia/llama-3.3-nemotron-super-49b-v1"},
+    {"provider": "ollama", "model": "llama3.2"}
+  ]
+}
