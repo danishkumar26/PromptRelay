@@ -11,6 +11,7 @@ from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 from ledger import BudgetExceeded, Ledger
+from pricing import actual_cost, load_budget
 
 
 class Message(BaseModel):
@@ -78,12 +79,14 @@ def request_parts(route, chat):
 
 def anthropic_result(data, alias):
     content = "".join(x.get("text", "") for x in data.get("content", []) if x.get("type") == "text")
-    usage = data.get("usage", {})
-    a, b = usage.get("input_tokens", 0), usage.get("output_tokens", 0)
+    usage = data.get("usage") or {}
+    a, b = usage.get("input_tokens"), usage.get("output_tokens")
+    normalized = ({"prompt_tokens": a, "completion_tokens": b, "total_tokens": a + b}
+                  if type(a) is int and type(b) is int else None)
     return {"id": data.get("id"), "object": "chat.completion", "model": alias,
             "choices": [{"index": 0, "message": {"role": "assistant", "content": content},
                          "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": a, "completion_tokens": b, "total_tokens": a + b}}
+            "usage": normalized}
 
 
 @asynccontextmanager
@@ -111,31 +114,56 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
     if chat.stream and any(r["provider"] == "anthropic" for r in routes):
         raise HTTPException(422, "Anthropic streaming is not supported in this release")
     await admit(x_team, chat)
-    estimate = sum(len(m.content.encode("utf-8")) for m in chat.messages) + chat.max_tokens
+    input_estimate = sum(len(m.content.encode("utf-8")) for m in chat.messages)
+    estimate = input_estimate + chat.max_tokens
+    try:
+        pricing = load_budget(x_team, routes, input_estimate, chat.max_tokens)
+    except (OSError, ValueError, KeyError, TypeError):
+        raise HTTPException(503, "Budget configuration unavailable")
     try:
         reservation = await asyncio.to_thread(ledger.reserve, x_team, estimate,
                                              int(os.getenv("PROMPTRELAY_TOKEN_LIMIT", "100000")))
     except BudgetExceeded:
         raise HTTPException(429, "Monthly token allowance reached")
+    cost_reservation = None
+    if pricing is not None:
+        try:
+            cost_reservation = await asyncio.to_thread(ledger.reserve_cost, x_team,
+                                                       sum(pricing[2]), pricing[0])
+        except BudgetExceeded:
+            await asyncio.to_thread(ledger.settle, reservation, 0)
+            raise HTTPException(429, "Monthly monetary budget reached")
+        except Exception:
+            await asyncio.to_thread(ledger.settle, reservation, 0)
+            raise
+    attempts = []
     try:
-        result, actual = await dispatch(chat, routes)
+        result, actual = await dispatch(chat, routes, attempts)
     except BaseException:
         await asyncio.shield(asyncio.to_thread(ledger.settle, reservation, None))
+        if cost_reservation:
+            await asyncio.shield(asyncio.to_thread(ledger.settle_cost, cost_reservation, None))
         raise
     await asyncio.to_thread(ledger.settle, reservation, actual)
+    if cost_reservation:
+        usage = result.get("usage") if isinstance(result, dict) else None
+        amount = actual_cost(pricing, attempts, usage)
+        await asyncio.to_thread(ledger.settle_cost, cost_reservation, amount)
     return result
 
 
-async def dispatch(chat, routes):
+async def dispatch(chat, routes, attempts=None):
     client = app.state.client
     deadline = time.monotonic() + 30
-    for route in routes[:3]:
+    for index, route in enumerate(routes[:3]):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             break
         try:
             url, headers, body = request_parts(route, chat)
             req = client.build_request("POST", url, headers=headers, json=body, timeout=remaining)
+            if attempts is not None:
+                attempts.append(index)
             response = await client.send(req, stream=chat.stream)
         except (httpx.TransportError, ValueError):
             continue
