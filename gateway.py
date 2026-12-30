@@ -7,11 +7,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import httpx
+import redis.asyncio as redis
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
+from redis.exceptions import RedisError
 from ledger import BudgetExceeded, Ledger
 from pricing import actual_cost, load_budget
+from quotas import MemoryQuota, RedisQuota
+from stream_usage import StreamUsage
 
 
 class Message(BaseModel):
@@ -35,21 +39,17 @@ PROVIDERS = {
     "ollama": ("http://localhost:11434/v1", None),
 }
 RETRY = {429, 500, 502, 503, 504}
-_usage_lock = asyncio.Lock()
-_teams = {}
+quota = MemoryQuota()
 ledger = Ledger()
 
 
 async def admit(team, chat):
-    """Single-process request bucket and conservative token allowance."""
-    async with _usage_lock:
-        now = time.monotonic()
-        state = _teams.setdefault(team, {"tokens": 60.0, "last": now})
-        state["tokens"] = min(60.0, state["tokens"] + (now - state["last"]))
-        state["last"] = now
-        if state["tokens"] < 1:
-            raise HTTPException(429, "Request limit reached", headers={"Retry-After": "1"})
-        state["tokens"] -= 1
+    try:
+        allowed = await quota.consume(team)
+    except RedisError:
+        raise HTTPException(503, "Request quota service unavailable")
+    if not allowed:
+        raise HTTPException(429, "Request limit reached", headers={"Retry-After": "1"})
 
 
 def load_routes():
@@ -65,6 +65,8 @@ def request_parts(route, chat):
     headers = {}
     body = chat.model_dump()
     body["model"] = route["model"]
+    if chat.stream and route.get("stream_usage", provider == "openai"):
+        body["stream_options"] = {"include_usage": True}
     if provider == "anthropic":
         headers = {"x-api-key": key, "anthropic-version": "2023-06-01"}
         system = [m["content"] for m in body["messages"] if m["role"] == "system"]
@@ -91,9 +93,18 @@ def anthropic_result(data, alias):
 
 @asynccontextmanager
 async def lifespan(app):
-    async with httpx.AsyncClient(timeout=30) as client:
-        app.state.client = client
-        yield
+    global quota
+    url = os.getenv("PROMPTRELAY_REDIS_URL")
+    redis_client = redis.from_url(url) if url else None
+    quota = RedisQuota(redis_client) if redis_client else MemoryQuota()
+    try:
+        async with httpx.AsyncClient(timeout=30) as client:
+            app.state.client = client
+            yield
+    finally:
+        if redis_client:
+            await redis_client.aclose()
+        quota = MemoryQuota()
 
 
 app = FastAPI(title="PromptRelay", lifespan=lifespan)
@@ -144,11 +155,30 @@ async def completion(chat: Chat, x_team: str = Header(default="demo", max_length
         if cost_reservation:
             await asyncio.shield(asyncio.to_thread(ledger.settle_cost, cost_reservation, None))
         raise
-    await asyncio.to_thread(ledger.settle, reservation, actual)
-    if cost_reservation:
-        usage = result.get("usage") if isinstance(result, dict) else None
-        amount = actual_cost(pricing, attempts, usage)
-        await asyncio.to_thread(ledger.settle_cost, cost_reservation, amount)
+    async def settle(usage):
+        total = usage.get("total_tokens") if isinstance(usage, dict) else None
+        if type(total) is not int or total < 0:
+            total = None
+        await asyncio.to_thread(ledger.settle, reservation, total)
+        if cost_reservation:
+            amount = actual_cost(pricing, attempts, usage)
+            await asyncio.to_thread(ledger.settle_cost, cost_reservation, amount)
+
+    if isinstance(result, StreamingResponse):
+        upstream = result.body_iterator
+        async def observe():
+            observer = StreamUsage()
+            complete = False
+            try:
+                async for chunk in upstream:
+                    observer.feed(chunk)
+                    yield chunk
+                complete = True
+            finally:
+                await asyncio.shield(settle(observer.final_usage() if complete else None))
+        result.body_iterator = observe()
+    else:
+        await settle(result.get("usage") if isinstance(result, dict) else None)
     return result
 
 
