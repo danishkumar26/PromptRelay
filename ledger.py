@@ -1,0 +1,77 @@
+"""SQLite token accounting for the local gateway prototype."""
+import os
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timezone
+from pathlib import Path
+from uuid import uuid4
+
+
+class BudgetExceeded(Exception):
+    pass
+
+
+class Ledger:
+    def __init__(self, path=None):
+        self.path = Path(path or os.getenv("PROMPTRELAY_LEDGER", "data/usage.sqlite3"))
+
+    def connect(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        db = sqlite3.connect(self.path, timeout=10)
+        db.execute("""CREATE TABLE IF NOT EXISTS usage (
+            id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
+            reserved INTEGER NOT NULL, actual INTEGER, state TEXT NOT NULL
+        )""")
+        return db
+
+    def reserve(self, team, tokens, limit):
+        if tokens < 0 or limit < 0:
+            raise ValueError("Token values must be nonnegative")
+        period = datetime.now(timezone.utc).strftime("%Y-%m")
+        request_id = str(uuid4())
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            used = db.execute("""SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0)
+                FROM usage WHERE team=? AND period=?""", (team, period)).fetchone()[0]
+            if used + tokens > limit:
+                raise BudgetExceeded()
+            db.execute("INSERT INTO usage VALUES (?, ?, ?, ?, NULL, 'reserved')",
+                       (request_id, team, period, tokens))
+        return request_id
+
+    def settle(self, request_id, actual):
+        if actual is not None and actual < 0:
+            raise ValueError("Actual usage must be nonnegative")
+        state = "reconciled" if actual is not None else "pending"
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE usage SET actual=?, state=? WHERE id=? AND state IN ('reserved', 'pending')",
+                       (actual, state, request_id))
+
+    def pending(self):
+        with closing(self.connect()) as db:
+            return db.execute("""SELECT id, team, period, reserved, state FROM usage
+                WHERE state != 'reconciled' ORDER BY period, id""").fetchall()
+
+    def summary(self, team, period):
+        with closing(self.connect()) as db:
+            tokens, pending = db.execute("""SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0),
+                COALESCE(SUM(CASE WHEN state != 'reconciled' THEN 1 ELSE 0 END), 0)
+                FROM usage WHERE team=? AND period=?""", (team, period)).fetchone()
+        return {"tokens": tokens, "pending_requests": pending}
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Inspect or reconcile local token usage")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("pending")
+    reconcile = sub.add_parser("reconcile")
+    reconcile.add_argument("request_id")
+    reconcile.add_argument("tokens", type=int)
+    args = parser.parse_args()
+    ledger = Ledger()
+    if args.command == "pending":
+        for row in ledger.pending():
+            print(*row, sep="\t")
+    else:
+        ledger.settle(args.request_id, args.tokens)
