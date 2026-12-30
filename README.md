@@ -45,7 +45,7 @@ Run `python -m pytest -q` from this directory. Tests use local fixtures and do n
 
 GitHub Actions runs the test suite with Redis and checks the Compose stack on pushes and pull requests.
 
-Optional live tests run when `PROMPTRELAY_TEST_REDIS_URL` or `PROMPTRELAY_TEST_NVIDIA_MODEL` is set. The NVIDIA test also uses `NVIDIA_API_KEY` and makes a billable provider request.
+Optional live tests use `PROMPTRELAY_TEST_REDIS_URL` for Redis. Provider tests use `PROMPTRELAY_TEST_NVIDIA_MODEL`, `PROMPTRELAY_TEST_OPENAI_MODEL`, `PROMPTRELAY_TEST_ANTHROPIC_MODEL` or `PROMPTRELAY_TEST_OLLAMA_MODEL`. Hosted providers also require their corresponding API key environment variable. Configured provider tests make real, potentially billable requests.
 
 ## Operations
 
