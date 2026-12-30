@@ -2,6 +2,11 @@ name: Validation
 on:
   push:
   pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: validation-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   tests:
@@ -21,6 +26,7 @@ jobs:
         env:
           PROMPTRELAY_TEST_REDIS_URL: redis://localhost:6379/0
       - run: python benchmarks/run.py --requests 100 --concurrency 8 --mode fallback
+      - run: python benchmarks/http_local.py --requests 20 --concurrency 4 --mode fallback
 
   compose:
     runs-on: ubuntu-latest
