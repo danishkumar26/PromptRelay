@@ -17,13 +17,15 @@ class Ledger:
         self.path = Path(path or os.getenv("PROMPTRELAY_LEDGER", "data/usage.sqlite3"))
         self._init_lock = threading.Lock()
         self._initialized = False
+        self._anchor = None
 
     def connect(self):
         if not self._initialized:
             with self._init_lock:
                 if not self._initialized:
                     self.path.parent.mkdir(parents=True, exist_ok=True)
-                    with closing(sqlite3.connect(self.path, timeout=10)) as db, db:
+                    db = sqlite3.connect(self.path, timeout=10, check_same_thread=False)
+                    try:
                         db.execute("PRAGMA journal_mode=WAL")
                         db.execute("""CREATE TABLE IF NOT EXISTS usage (
                             id TEXT PRIMARY KEY, team TEXT NOT NULL, period TEXT NOT NULL,
@@ -35,9 +37,23 @@ class Ledger:
                         )""")
                         db.execute("CREATE INDEX IF NOT EXISTS usage_team_period ON usage(team, period)")
                         db.execute("CREATE INDEX IF NOT EXISTS costs_team_period ON costs(team, period)")
+                        db.commit()
+                    except BaseException:
+                        db.close()
+                        raise
+                    # Keep the WAL open while this ledger is in use. Closing the
+                    # final connection after every write triggers checkpoints.
+                    self._anchor = db
                     self._initialized = True
         db = sqlite3.connect(self.path, timeout=10)
         return db
+
+    def close(self):
+        with self._init_lock:
+            if self._anchor is not None:
+                self._anchor.close()
+                self._anchor = None
+                self._initialized = False
 
     def check(self):
         with closing(self.connect()) as db:
@@ -79,27 +95,49 @@ class Ledger:
         return {"micro_usd": micros, "pending_requests": pending}
 
     def reserve(self, team, tokens, limit):
-        if tokens < 0 or limit < 0:
-            raise ValueError("Token values must be nonnegative")
-        period = datetime.now(timezone.utc).strftime("%Y-%m")
-        request_id = str(uuid4())
-        with closing(self.connect()) as db, db:
-            db.execute("BEGIN IMMEDIATE")
-            used = db.execute("""SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0)
-                FROM usage WHERE team=? AND period=?""", (team, period)).fetchone()[0]
-            if used + tokens > limit:
-                raise BudgetExceeded()
-            db.execute("INSERT INTO usage VALUES (?, ?, ?, ?, NULL, 'reserved')",
-                       (request_id, team, period, tokens))
-        return request_id
+        result = self.batch([("reserve", team, tokens, limit)])[0]
+        if isinstance(result, Exception):
+            raise result
+        return result
 
     def settle(self, request_id, actual):
-        if actual is not None and actual < 0:
-            raise ValueError("Actual usage must be nonnegative")
-        state = "reconciled" if actual is not None else "pending"
+        result = self.batch([("settle", request_id, actual)])[0]
+        if isinstance(result, Exception):
+            raise result
+
+    def batch(self, operations):
+        """Apply token operations in order in one durable transaction."""
+        results = []
         with closing(self.connect()) as db, db:
-            db.execute("UPDATE usage SET actual=?, state=? WHERE id=? AND state IN ('reserved', 'pending')",
-                       (actual, state, request_id))
+            db.execute("BEGIN IMMEDIATE")
+            for op, *args in operations:
+                if op == "reserve":
+                    team, tokens, limit = args
+                    if tokens < 0 or limit < 0:
+                        results.append(ValueError("Token values must be nonnegative"))
+                        continue
+                    period = datetime.now(timezone.utc).strftime("%Y-%m")
+                    used = db.execute("""SELECT COALESCE(SUM(COALESCE(actual, reserved)), 0)
+                        FROM usage WHERE team=? AND period=?""", (team, period)).fetchone()[0]
+                    if used + tokens > limit:
+                        results.append(BudgetExceeded())
+                        continue
+                    request_id = str(uuid4())
+                    db.execute("INSERT INTO usage VALUES (?, ?, ?, ?, NULL, 'reserved')",
+                               (request_id, team, period, tokens))
+                    results.append(request_id)
+                elif op == "settle":
+                    request_id, actual = args
+                    if actual is not None and actual < 0:
+                        results.append(ValueError("Actual usage must be nonnegative"))
+                        continue
+                    state = "reconciled" if actual is not None else "pending"
+                    db.execute("UPDATE usage SET actual=?, state=? WHERE id=? AND state IN ('reserved', 'pending')",
+                               (actual, state, request_id))
+                    results.append(None)
+                else:
+                    raise ValueError("Unknown operation")
+        return results
 
     def pending(self):
         with closing(self.connect()) as db:
