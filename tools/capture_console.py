@@ -32,7 +32,7 @@ def main():
             page = browser.new_page(viewport={"width": 1440, "height": 1000}, device_scale_factor=1)
             page.goto("http://127.0.0.1:8765/ui/", wait_until="networkidle")
             page.get_by_text("Gateway ready", exact=True).wait_for()
-            page.locator("#activity-rows tr").first.wait_for()
+            page.locator(".chart").first.wait_for()
             page.screenshot(path=str(target))
             browser.close()
         print(target)

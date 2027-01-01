@@ -37,6 +37,8 @@ class Ledger:
                         )""")
                         db.execute("CREATE INDEX IF NOT EXISTS usage_team_period ON usage(team, period)")
                         db.execute("CREATE INDEX IF NOT EXISTS costs_team_period ON costs(team, period)")
+                        from console_store import initialize
+                        initialize(db)
                         db.commit()
                     except BaseException:
                         db.close()
@@ -134,6 +136,10 @@ class Ledger:
                     state = "reconciled" if actual is not None else "pending"
                     db.execute("UPDATE usage SET actual=?, state=? WHERE id=? AND state IN ('reserved', 'pending')",
                                (actual, state, request_id))
+                    results.append(None)
+                elif op == "event":
+                    from console_store import insert_event
+                    insert_event(db, args[0])
                     results.append(None)
                 else:
                     raise ValueError("Unknown operation")

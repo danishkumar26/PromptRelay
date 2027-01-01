@@ -22,6 +22,8 @@ from batch_ledger import TokenBatcher
 import telemetry
 from version import VERSION
 from console_state import recent
+from console_store import ConsoleStore
+from console_api import create_router
 
 
 class Message(BaseModel):
@@ -67,8 +69,16 @@ async def admit(team, chat):
         raise HTTPException(429, "Request limit reached", headers={"Retry-After": "1"})
 
 
+def file_routes():
+    return json.loads(Path(os.getenv("PROMPTRELAY_ROUTES", "routes.json")).read_text(encoding="utf-8"))
+
+
 def load_routes():
-    return json.loads(Path(os.getenv("PROMPTRELAY_ROUTES", "routes.json")).read_text())
+    return ConsoleStore(ledger).current(file_routes)["aliases"]
+
+
+async def record_console_event(event):
+    await token_call("event", event)
 
 
 def request_parts(route, chat):
@@ -115,11 +125,23 @@ async def lifespan(app):
     url = os.getenv("PROMPTRELAY_REDIS_URL")
     redis_client = redis.from_url(url) if url else None
     quota = RedisQuota(redis_client) if redis_client else MemoryQuota()
+    retention = max(1, min(365, int(os.getenv("PROMPTRELAY_CONSOLE_RETENTION_DAYS", "30"))))
+    async def prune_periodically():
+        while True:
+            await asyncio.sleep(86400)
+            await asyncio.to_thread(ConsoleStore(ledger).prune, retention)
+    await asyncio.to_thread(ConsoleStore(ledger).prune, retention)
+    pruning = asyncio.create_task(prune_periodically())
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             app.state.client = client
             yield
     finally:
+        pruning.cancel()
+        try:
+            await pruning
+        except asyncio.CancelledError:
+            pass
         if redis_client:
             await redis_client.aclose()
         quota = MemoryQuota()
@@ -128,8 +150,9 @@ async def lifespan(app):
 
 
 app = FastAPI(title="PromptRelay", version=VERSION, lifespan=lifespan)
-app.add_middleware(telemetry.RequestTelemetry)
+app.add_middleware(telemetry.RequestTelemetry, on_complete=record_console_event)
 app.mount("/ui", StaticFiles(directory=Path(__file__).parent / "web", html=True), name="console")
+app.include_router(create_router(lambda: ledger, lambda: load_routes(), PROVIDERS))
 
 
 @app.get("/")
@@ -174,7 +197,10 @@ async def metrics():
 @app.post("/v1/chat/completions")
 async def completion(chat: Chat, request: Request, x_team: str = Header(default="demo", max_length=100)):
     request.state.alias = chat.model
-    routes = load_routes().get(chat.model)
+    request.state.team = x_team
+    request.state.stream = chat.stream
+    request.state.attempts = []
+    routes = (await asyncio.to_thread(load_routes)).get(chat.model)
     if not routes:
         raise HTTPException(404, "Unknown model alias")
     if any(m.role not in {"system", "user", "assistant"} for m in chat.messages):
@@ -206,10 +232,12 @@ async def completion(chat: Chat, request: Request, x_team: str = Header(default=
             raise
     attempts = []
     try:
-        result, actual = await dispatch(chat, routes, attempts)
+        result, actual = await dispatch(chat, routes, attempts, request.state.attempts)
         if attempts:
             request.state.provider = routes[attempts[-1]]["provider"]
     except BaseException:
+        if request.state.attempts:
+            request.state.provider = request.state.attempts[-1]["provider"]
         await asyncio.shield(token_call("settle", reservation, None))
         if cost_reservation:
             await asyncio.shield(asyncio.to_thread(ledger.settle_cost, cost_reservation, None))
@@ -220,6 +248,8 @@ async def completion(chat: Chat, request: Request, x_team: str = Header(default=
             total = None
         await token_call("settle", reservation, total)
         if isinstance(usage, dict):
+            request.state.input_tokens = usage.get("prompt_tokens") if type(usage.get("prompt_tokens")) is int else None
+            request.state.output_tokens = usage.get("completion_tokens") if type(usage.get("completion_tokens")) is int else None
             for kind, field in (("input", "prompt_tokens"), ("output", "completion_tokens")):
                 count = usage.get(field)
                 if type(count) is int and count >= 0:
@@ -228,6 +258,7 @@ async def completion(chat: Chat, request: Request, x_team: str = Header(default=
             amount = actual_cost(pricing, attempts, usage)
             await asyncio.to_thread(ledger.settle_cost, cost_reservation, amount)
             if amount is not None:
+                request.state.cost = amount
                 telemetry.COST.inc(amount)
 
     if isinstance(result, StreamingResponse):
@@ -248,7 +279,7 @@ async def completion(chat: Chat, request: Request, x_team: str = Header(default=
     return result
 
 
-async def dispatch(chat, routes, attempts=None):
+async def dispatch(chat, routes, attempts=None, attempt_events=None):
     client = app.state.client
     deadline = time.monotonic() + 30
     for index, route in enumerate(routes[:3]):
@@ -263,10 +294,18 @@ async def dispatch(chat, routes, attempts=None):
             telemetry.ATTEMPTS.labels(route["provider"]).inc()
             if index:
                 telemetry.FALLBACKS.inc()
+            attempt_event = {"provider": route["provider"], "model": route["model"], "status": 0, "duration": 0}
+            if attempt_events is not None:
+                attempt_events.append(attempt_event)
+            attempt_start = time.monotonic()
             with telemetry.tracer.start_as_current_span("provider.dispatch") as span:
                 span.set_attribute("promptrelay.provider", route["provider"])
                 span.set_attribute("promptrelay.route_index", index)
-                response = await client.send(req, stream=chat.stream)
+                try:
+                    response = await client.send(req, stream=chat.stream)
+                    attempt_event["status"] = response.status_code
+                finally:
+                    attempt_event["duration"] = round((time.monotonic() - attempt_start) * 1000, 3)
                 span.set_attribute("http.response.status_code", response.status_code)
         except (httpx.TransportError, ValueError):
             continue

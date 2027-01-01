@@ -2,7 +2,7 @@
 
 Product requirements and integration design
 
-Status: Proposed for review
+Status: Implemented as a local prototype, pending deployment validation
 
 Scope: Web console and supporting gateway APIs
 

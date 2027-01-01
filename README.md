@@ -12,9 +12,9 @@
 
 ## Console
 
-![PromptRelay console showing gateway metrics, configured provider routes and recent activity](docs/console.png)
+![PromptRelay Console v2 showing gateway metrics, trend charts and recent activity](docs/console.png)
 
-The console shows process-level request, token, fallback and estimated-cost metrics. Explore configured routes, inspect recent request metadata and send a chat request from the playground. The screenshot uses simulated provider traffic.
+Console v2 adds historical analytics, provider health, monthly budgets, a route editor and a streaming playground. The screenshot uses simulated provider traffic. See [Console v2 guide](CONSOLE_V2_GUIDE.md) for setup, data behavior and API details.
 
 ## What it does
 
